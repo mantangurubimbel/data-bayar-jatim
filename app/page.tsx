@@ -14,7 +14,7 @@ import { StudentLeadsCard, type StudentLeadRow } from "@/app/components/student-
 import { StudentTableCard } from "@/app/components/student-table-card";
 import { SubmitButton } from "@/app/components/submit-button";
 import { UserDropupMenu } from "@/app/components/user-dropup-menu";
-import { isAdminRole } from "@/app/administrator/admin-utils";
+import { formatDateTime, isAdminRole } from "@/app/administrator/admin-utils";
 import {
   createSupabaseServerClient,
   createSupabaseServiceRoleClient,
@@ -94,20 +94,6 @@ type DashboardSummary = {
   renewal_rate: string;
   avg_students_per_rombel: string;
 };
-
-function formatAuditDateTime(value: string | null) {
-  if (!value) {
-    return "-";
-  }
-
-  return new Intl.DateTimeFormat("id-ID", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(value));
-}
 
 function formatAuditValue(value: DetailValue) {
   if (value === null || value === "") {
@@ -1423,7 +1409,7 @@ function StudentDetailModal({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="font-black text-slate-700">{auditActionLabel(log.action)}</p>
                         <p className="text-xs font-semibold text-slate-500">
-                          {formatAuditDateTime(log.created_at)}
+                          {formatDateTime(log.created_at)}
                         </p>
                       </div>
                       <p className="truncate text-xs font-semibold text-slate-600" title={auditChangeSummary(log.detail?.changed_fields)}>

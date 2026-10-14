@@ -126,6 +126,7 @@ export function isGuestPositionName(positionName: string | null | undefined) {
 }
 
 export const numberFormatter = new Intl.NumberFormat("id-ID");
+export const appTimeZone = "Asia/Jakarta";
 
 export function formatNumber(value: number) {
   return numberFormatter.format(value);
@@ -137,6 +138,7 @@ export function formatDateTime(value: string | null) {
   }
 
   return new Intl.DateTimeFormat("id-ID", {
+    timeZone: appTimeZone,
     day: "2-digit",
     month: "short",
     year: "numeric",

@@ -5,7 +5,7 @@ import {
   createSupabaseServerClient,
   createSupabaseServiceRoleClient,
 } from "@/lib/supabase/server";
-import { isAdminRole, isFullAdminRole, isGuestPositionName } from "@/app/administrator/admin-utils";
+import { appTimeZone, isAdminRole, isFullAdminRole, isGuestPositionName } from "@/app/administrator/admin-utils";
 import { upsertStudentToSheet } from "@/lib/google-sheets";
 
 type StudentAuditAction = "create" | "update" | "delete" | "mutate";
@@ -38,11 +38,31 @@ const futurePaymentDateMessage = "Tanggal bayar tidak boleh lebih dari tanggal h
 
 function jakartaTodayDateInputValue() {
   return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Jakarta",
+    timeZone: appTimeZone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
   }).format(new Date());
+}
+
+function jakartaNowIso() {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: appTimeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(new Date())
+      .filter((part) => part.type !== "literal")
+      .map((part) => [part.type, part.value]),
+  ) as Record<string, string>;
+
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}+07:00`;
 }
 
 function isFuturePaymentDate(paymentDate: string) {
@@ -1606,7 +1626,7 @@ async function recordSheetSync({
     status,
     actor_email: actorEmail,
     error_message: errorMessage ?? null,
-    last_attempt_at: new Date().toISOString(),
+    last_attempt_at: jakartaNowIso(),
   });
 }
 
