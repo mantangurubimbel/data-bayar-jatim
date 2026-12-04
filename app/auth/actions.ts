@@ -367,6 +367,110 @@ export async function createBranchSchool(formData: FormData) {
   redirect(withSchoolRefresh(redirectTo));
 }
 
+export type CreateMasterSchoolState = {
+  error: string | null;
+};
+
+const masterSchoolLevels = ["SD", "SMP", "SMA"];
+const masterSchoolStatuses = ["NEGERI", "SWASTA"];
+
+export async function createMasterSchool(
+  _previousState: CreateMasterSchoolState,
+  formData: FormData,
+): Promise<CreateMasterSchoolState> {
+  const branchId = Number(formData.get("branch_id"));
+  const npsn = formString(formData, "npsn").toUpperCase();
+  const name = formString(formData, "name").replace(/\s+/g, " ");
+  const level = formString(formData, "level");
+  const status = formString(formData, "status");
+  const address = formString(formData, "address") || null;
+  const district = formString(formData, "district") || null;
+  const city = formString(formData, "city");
+  const province = formString(formData, "province");
+  const redirectTo = safeRedirectPath(formString(formData, "redirect_to"));
+
+  if (!branchId) {
+    return { error: "Branch tidak ditemukan." };
+  }
+
+  if (!/^[0-9A-Z]{8}$/.test(npsn)) {
+    return { error: "NPSN harus 8 karakter angka/huruf." };
+  }
+
+  if (!name || !city || !province) {
+    return { error: "Nama sekolah, kota/kabupaten, dan provinsi wajib diisi." };
+  }
+
+  if (!masterSchoolLevels.includes(level)) {
+    return { error: "Pilih jenjang sekolah." };
+  }
+
+  if (!masterSchoolStatuses.includes(status)) {
+    return { error: "Pilih status sekolah." };
+  }
+
+  const user = await requireCurrentUser();
+  const dataSupabase = createSupabaseServiceRoleClient();
+  const { data: profile } = await dataSupabase
+    .from("t_app_user")
+    .select("role_id")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  if (profile?.role_id === "viewer" || !(await canManageBranch(user.id, branchId))) {
+    return { error: "Tidak punya akses mendaftarkan sekolah di branch ini." };
+  }
+
+  const newSchool = { npsn, name, level, status, address, district, city, province };
+  const { error: schoolError } = await dataSupabase.from("t_master_school").insert(newSchool);
+
+  if (schoolError) {
+    if (schoolError.code === "23505") {
+      return { error: "NPSN sudah ada di master sekolah. Cari ulang NPSN untuk mendaftarkannya ke branch." };
+    }
+
+    return { error: `Gagal menyimpan sekolah: ${schoolError.message}` };
+  }
+
+  await recordAdminAudit({
+    entityType: "master_data",
+    entityId: npsn,
+    action: "create",
+    branchId,
+    actorEmail: user.email ?? null,
+    detail: { table: "t_master_school", npsn, school_name: name },
+    afterData: newSchool,
+  });
+
+  const { data: insertedBranchSchool, error: branchSchoolError } = await dataSupabase
+    .from("t_branch_school")
+    .insert({ npsn, branch_id: branchId })
+    .select("id")
+    .single();
+
+  if (branchSchoolError) {
+    return {
+      error: `Sekolah tersimpan di master, tetapi gagal didaftarkan ke branch: ${branchSchoolError.message}. Cari ulang NPSN lalu klik Daftarkan.`,
+    };
+  }
+
+  await recordAdminAudit({
+    entityType: "branch_school",
+    entityId: String(insertedBranchSchool.id),
+    action: "create",
+    branchId,
+    actorEmail: user.email ?? null,
+    detail: { npsn, school_name: name },
+    afterData: { id: insertedBranchSchool.id, branch_id: branchId, ...newSchool },
+  });
+
+  redirect(withSchoolRefresh(redirectTo));
+}
+
+function safeRedirectPath(redirectTo: string) {
+  return redirectTo.startsWith("/") && !redirectTo.startsWith("//") ? redirectTo : "/";
+}
+
 function formString(formData: FormData, key: string) {
   return String(formData.get(key) ?? "").trim();
 }

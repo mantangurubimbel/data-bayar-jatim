@@ -7,6 +7,7 @@ import { buttonGroups, buttonStyles } from "@/app/components/button-styles";
 import { ModalCloseLink } from "@/app/components/modal-close-link";
 import { RombelTableCard } from "@/app/components/rombel-table-card";
 import { RombelFormModal } from "@/app/components/rombel-form-modal";
+import { NewSchoolForm } from "@/app/components/new-school-form";
 import { SchoolTableCard } from "@/app/components/school-table-card";
 import { StudentCreateToast } from "@/app/components/student-create-toast";
 import { StudentFormModal } from "@/app/components/student-form-modal";
@@ -1913,6 +1914,7 @@ function SchoolLookupModal({
   school: DetailRecord | null;
   alreadyRegistered: boolean;
 }) {
+  const isValidNpsn = /^[0-9A-Za-z]{8}$/.test(lookupNpsn);
   const rows: DetailRow[] = school
     ? [
         ["NPSN", school.npsn],
@@ -1953,10 +1955,27 @@ function SchoolLookupModal({
             </button>
           </form>
 
-          {lookupNpsn && !school && (
+          {lookupNpsn && !school && !isValidNpsn && (
+            <p className="mt-4 text-sm font-semibold text-red-600">
+              NPSN harus 8 karakter angka/huruf.
+            </p>
+          )}
+
+          {isValidNpsn && !school && (
             <p className="mt-4 text-sm font-semibold text-red-600">
               NPSN tidak ditemukan di master sekolah.
+              {branchId ? " Lengkapi data di bawah untuk mendaftarkan sekolah baru." : ""}
             </p>
+          )}
+
+          {isValidNpsn && !school && branchId && (
+            <NewSchoolForm
+              key={lookupNpsn}
+              branchId={branchId}
+              branchName={branchName}
+              npsn={lookupNpsn}
+              redirectTo={redirectTo}
+            />
           )}
 
           {school && (
@@ -1983,18 +2002,20 @@ function SchoolLookupModal({
           )}
         </div>
         <footer className={buttonGroups.modalFooter}>
-          <form action={createBranchSchool}>
-            {branchId && <input name="branch_id" type="hidden" value={branchId} />}
-            <input name="npsn" type="hidden" value={lookupNpsn} />
-            <input name="redirect_to" type="hidden" value={redirectTo} />
-            <SubmitButton
-              className={school && !alreadyRegistered ? buttonStyles.primary : buttonStyles.disabled}
-              disabled={!school || alreadyRegistered}
-              pendingText="Mendaftarkan"
-            >
-              Daftarkan
-            </SubmitButton>
-          </form>
+          {(!lookupNpsn || school) && (
+            <form action={createBranchSchool}>
+              {branchId && <input name="branch_id" type="hidden" value={branchId} />}
+              <input name="npsn" type="hidden" value={lookupNpsn} />
+              <input name="redirect_to" type="hidden" value={redirectTo} />
+              <SubmitButton
+                className={school && !alreadyRegistered ? buttonStyles.primary : buttonStyles.disabled}
+                disabled={!school || alreadyRegistered}
+                pendingText="Mendaftarkan"
+              >
+                Daftarkan
+              </SubmitButton>
+            </form>
+          )}
         </footer>
       </section>
     </div>
