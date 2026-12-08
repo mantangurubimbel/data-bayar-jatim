@@ -6,6 +6,7 @@ import { createStudent, updateStudent } from "@/app/auth/actions";
 import { buttonGroups, buttonStyles } from "@/app/components/button-styles";
 import { ModalCloseLink } from "@/app/components/modal-close-link";
 import { SubmitButton } from "@/app/components/submit-button";
+import { isSchoolOptionalForGrade } from "@/lib/student-rules";
 
 type AcademicYear = {
   academic_year: string;
@@ -110,6 +111,7 @@ export function StudentFormModal({
   const selectedSchoolNpsn = student?.npsn ?? "";
   const selectedRombelId = student?.rombel_id ? String(student.rombel_id) : "";
   const selectedGrade = grades.find((grade) => String(grade.grade_id) === selectedGradeId);
+  const isSchoolOptional = isSchoolOptionalForGrade(selectedGradeId);
   const selectedRombelGrade = selectedGrade?.grade.toLowerCase() === "gapyear" ? "12 SMA" : selectedGrade?.grade;
   const fieldClass = (value: string | number | null | undefined, baseClass = inputClass) =>
     isEditMode && !String(value ?? "").trim() ? `${baseClass} ${emptyFieldClass}` : baseClass;
@@ -267,17 +269,21 @@ export function StudentFormModal({
                 </select>
               </label>
               <label className={labelClass}>
-                Asal Sekolah *
+                {isSchoolOptional ? "Asal Sekolah" : "Asal Sekolah *"}
                 <select
                   className={fieldClass(selectedSchoolNpsn, selectClass)}
                   defaultValue={selectedSchoolNpsn}
                   disabled={!selectedGrade}
                   key={`school-${selectedGradeId}-${selectedSchoolNpsn}`}
                   name="school_npsn"
-                  required
+                  required={!isSchoolOptional}
                 >
-                  <option value="" disabled>
-                    {selectedGrade ? "Pilih asal sekolah" : "Pilih jenjang kelas dahulu"}
+                  <option value="" disabled={!isSchoolOptional}>
+                    {!selectedGrade
+                      ? "Pilih jenjang kelas dahulu"
+                      : isSchoolOptional
+                        ? "Kosongkan / pilih asal sekolah"
+                        : "Pilih asal sekolah"}
                   </option>
                   {filteredSchools.map((school) => (
                     <option key={school.npsn} value={school.npsn}>
