@@ -7,6 +7,7 @@ import {
 } from "@/lib/supabase/server";
 import { appTimeZone, isAdminRole, isFullAdminRole, isGuestPositionName } from "@/app/administrator/admin-utils";
 import { upsertStudentToSheet } from "@/lib/google-sheets";
+import { isSchoolOptionalForGrade } from "@/lib/student-rules";
 
 type StudentAuditAction = "create" | "update" | "delete" | "mutate";
 type SheetSyncAction = StudentAuditAction | "retry";
@@ -1839,11 +1840,12 @@ export async function createStudent(formData: FormData) {
   const userPhone = formString(formData, "user_phone");
   const email = normalizeValidEmail(formData, "email");
   const gradeId = optionalNumber(formData, "grade_id");
-  const npsn = formString(formData, "school_npsn");
+  const npsn = optionalString(formData, "school_npsn");
   const paymentId = optionalNumber(formData, "payment_id");
   const agentId = optionalNumber(formData, "agent_id");
+  const isSchoolMissing = !npsn && !isSchoolOptionalForGrade(gradeId);
 
-  if (!paymentDate || !academicYear || !userSerial || !userName || !userPhone || !gradeId || !npsn || !paymentId || !agentId) {
+  if (!paymentDate || !academicYear || !userSerial || !userName || !userPhone || !gradeId || isSchoolMissing || !paymentId || !agentId) {
     redirect(`${errorRedirectTo}&studentError=${encodeURIComponent("Field wajib belum lengkap.")}`);
   }
 
@@ -1984,11 +1986,12 @@ export async function updateStudent(formData: FormData) {
   const userPhone = formString(formData, "user_phone");
   const email = normalizeValidEmail(formData, "email");
   const gradeId = optionalNumber(formData, "grade_id");
-  const npsn = formString(formData, "school_npsn");
+  const npsn = optionalString(formData, "school_npsn");
   const paymentId = optionalNumber(formData, "payment_id");
   const agentId = optionalNumber(formData, "agent_id");
+  const isSchoolMissing = !npsn && !isSchoolOptionalForGrade(gradeId);
 
-  if (!paymentDate || !academicYear || !userSerial || !userName || !userPhone || !gradeId || !npsn || !paymentId || !agentId) {
+  if (!paymentDate || !academicYear || !userSerial || !userName || !userPhone || !gradeId || isSchoolMissing || !paymentId || !agentId) {
     redirect(`${errorRedirectTo}&studentError=${encodeURIComponent("Field wajib belum lengkap.")}`);
   }
 
