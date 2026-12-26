@@ -1,6 +1,6 @@
 import { createSign } from "node:crypto";
 
-type StudentSheetRow = {
+export type StudentSheetRow = {
   nis: string;
   payment_date: string;
   academic_year: string;
@@ -117,44 +117,35 @@ async function getGoogleAccessToken(clientEmail: string, privateKey: string) {
   return result.access_token;
 }
 
-export async function appendStudentToSheet(row: StudentSheetRow) {
-  const config = getSheetsConfig();
-
-  if (!config) {
-    return { skipped: true };
-  }
-
-  const accessToken = await getGoogleAccessToken(config.clientEmail, config.privateKey);
-  const range = encodeURIComponent(`'${config.tabName.replaceAll("'", "''")}'!A:Z`);
-  const url = new URL(
-    `https://sheets.googleapis.com/v4/spreadsheets/${config.spreadsheetId}/values/${range}:append`,
-  );
-  url.searchParams.set("valueInputOption", "USER_ENTERED");
-  url.searchParams.set("insertDataOption", "INSERT_ROWS");
-
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      values: [studentSheetValues(row)],
-    }),
-  });
-
-  if (!response.ok) {
-    throw new Error(`Google Sheets append failed: ${response.status} ${await response.text()}`);
-  }
-
-  return { skipped: false };
+export async function upsertStudentToSheet(row: StudentSheetRow) {
+  const result = await upsertStudentsToSheet([row]);
+  return { skipped: result.skipped };
 }
 
-export async function upsertStudentToSheet(row: StudentSheetRow) {
+const sheetWriteChunkSize = 500;
+
+function chunk<T>(items: T[], size: number) {
+  const chunks: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size));
+  }
+  return chunks;
+}
+
+/**
+ * Writes many student rows with one lookup of column A: rows whose NIS already
+ * exists are overwritten in place, the rest are appended. Writes go out in
+ * chunks so a large resync stays within the Sheets API request limits.
+ */
+export async function upsertStudentsToSheet(rows: StudentSheetRow[]) {
   const config = getSheetsConfig();
 
   if (!config) {
-    return { skipped: true };
+    return { skipped: true, updated: 0, appended: 0 };
+  }
+
+  if (!rows.length) {
+    return { skipped: false, updated: 0, appended: 0 };
   }
 
   const accessToken = await getGoogleAccessToken(config.clientEmail, config.privateKey);
@@ -170,33 +161,66 @@ export async function upsertStudentToSheet(row: StudentSheetRow) {
   }
 
   const lookupResult = (await lookupResponse.json()) as { values?: string[][] };
-  const rowIndex = lookupResult.values?.findIndex((value) => value[0] === row.nis) ?? -1;
-
-  if (rowIndex < 0) {
-    return appendStudentToSheet(row);
-  }
-
-  const rowNumber = rowIndex + 1;
-  const updateUrl = new URL(
-    `https://sheets.googleapis.com/v4/spreadsheets/${config.spreadsheetId}/values/${tabRange(
-      config.tabName,
-      `A${rowNumber}:U${rowNumber}`,
-    )}`,
-  );
-  updateUrl.searchParams.set("valueInputOption", "USER_ENTERED");
-
-  const updateResponse = await fetch(updateUrl, {
-    method: "PUT",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ values: [studentSheetValues(row)] }),
+  const rowNumberByNis = new Map<string, number>();
+  (lookupResult.values ?? []).forEach((value, index) => {
+    const nis = value[0];
+    if (nis && !rowNumberByNis.has(nis)) {
+      rowNumberByNis.set(nis, index + 1);
+    }
   });
 
-  if (!updateResponse.ok) {
-    throw new Error(`Google Sheets update failed: ${updateResponse.status} ${await updateResponse.text()}`);
+  const uniqueRows = [...new Map(rows.map((row) => [row.nis, row])).values()];
+  const existingRows = uniqueRows.filter((row) => rowNumberByNis.has(row.nis));
+  const newRows = uniqueRows.filter((row) => !rowNumberByNis.has(row.nis));
+  const quotedTab = `'${config.tabName.replaceAll("'", "''")}'`;
+
+  for (const rowsChunk of chunk(existingRows, sheetWriteChunkSize)) {
+    const response = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${config.spreadsheetId}/values:batchUpdate`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          valueInputOption: "USER_ENTERED",
+          data: rowsChunk.map((row) => {
+            const rowNumber = rowNumberByNis.get(row.nis);
+            return {
+              range: `${quotedTab}!A${rowNumber}:U${rowNumber}`,
+              values: [studentSheetValues(row)],
+            };
+          }),
+        }),
+      },
+    );
+
+    if (!response.ok) {
+      throw new Error(`Google Sheets update failed: ${response.status} ${await response.text()}`);
+    }
   }
 
-  return { skipped: false };
+  for (const rowsChunk of chunk(newRows, sheetWriteChunkSize)) {
+    const appendUrl = new URL(
+      `https://sheets.googleapis.com/v4/spreadsheets/${config.spreadsheetId}/values/${tabRange(config.tabName, "A:Z")}:append`,
+    );
+    appendUrl.searchParams.set("valueInputOption", "USER_ENTERED");
+    appendUrl.searchParams.set("insertDataOption", "INSERT_ROWS");
+
+    const response = await fetch(appendUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ values: rowsChunk.map(studentSheetValues) }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Google Sheets append failed: ${response.status} ${await response.text()}`);
+    }
+  }
+
+  return { skipped: false, updated: existingRows.length, appended: newRows.length };
 }

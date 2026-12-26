@@ -6,7 +6,7 @@ import {
   createSupabaseServiceRoleClient,
 } from "@/lib/supabase/server";
 import { appTimeZone, isAdminRole, isFullAdminRole, isGuestPositionName } from "@/app/administrator/admin-utils";
-import { upsertStudentToSheet } from "@/lib/google-sheets";
+import { type StudentSheetRow, upsertStudentToSheet, upsertStudentsToSheet } from "@/lib/google-sheets";
 import { isSchoolOptionalForGrade } from "@/lib/student-rules";
 
 type StudentAuditAction = "create" | "update" | "delete" | "mutate";
@@ -306,6 +306,10 @@ export async function updateRombel(formData: FormData) {
     },
     afterData: { ...updatedRombel, rombel_id: rombelId },
   });
+
+  if (currentRombel.rombel_name !== rombelName) {
+    await syncRombelStudentsToSheet(rombelId, user.email ?? null);
+  }
 
   redirect(withRombelRefresh(redirectTo));
 }
@@ -1751,48 +1755,57 @@ async function syncStudentToSheetWithLog(nis: string, action: SheetSyncAction, a
   }
 }
 
-async function syncDeletedStudentToSheet(nis: string) {
-  const dataSupabase = createSupabaseServiceRoleClient();
-  const { data: student } = await dataSupabase
-    .from("t_students")
-    .select(
-      `
-        nis,
-        payment_date,
-        academic_year,
-        user_serial,
-        user_name,
-        user_phone,
-        birth_date,
-        email,
-        parents_name,
-        parents_phone,
-        status,
-        created_at,
-        operator,
-        t_grade (grade, level),
-        t_master_school (npsn, name),
-        t_rombel (rombel_name),
-        t_agent (agent_name),
-        t_payment_method (payment_method),
-        t_branch (branch_name)
-      `,
-    )
-    .eq("nis", nis)
-    .maybeSingle();
+const studentSheetSelect = `
+  nis,
+  payment_date,
+  academic_year,
+  user_serial,
+  user_name,
+  user_phone,
+  birth_date,
+  email,
+  parents_name,
+  parents_phone,
+  status,
+  created_at,
+  operator,
+  t_grade (grade, level),
+  t_master_school (npsn, name),
+  t_rombel (rombel_name),
+  t_agent (agent_name),
+  t_payment_method (payment_method),
+  t_branch (branch_name)
+`;
 
-  if (!student) {
-    return { skipped: true };
-  }
+type StudentSheetSource = {
+  nis: string;
+  payment_date: string;
+  academic_year: string;
+  user_serial: string;
+  user_name: string;
+  user_phone: string;
+  birth_date: string | null;
+  email: string;
+  parents_name: string | null;
+  parents_phone: string | null;
+  status: string;
+  created_at: string;
+  operator: string | null;
+  t_grade: Relation<{ grade: string | null; level: string | null }>;
+  t_master_school: Relation<{ npsn: string; name: string | null }>;
+  t_rombel: Relation<{ rombel_name: string | null }>;
+  t_agent: Relation<{ agent_name: string | null }>;
+  t_payment_method: Relation<{ payment_method: string | null }>;
+  t_branch: Relation<{ branch_name: string | null }>;
+};
 
+type Relation<T> = T | T[] | null;
+
+function toStudentSheetRow(student: StudentSheetSource): StudentSheetRow {
   const grade = firstRelation(student.t_grade);
   const school = firstRelation(student.t_master_school);
-  const rombel = firstRelation(student.t_rombel);
-  const agent = firstRelation(student.t_agent);
-  const paymentMethod = firstRelation(student.t_payment_method);
-  const branch = firstRelation(student.t_branch);
 
-  return upsertStudentToSheet({
+  return {
     nis: student.nis,
     payment_date: student.payment_date,
     academic_year: student.academic_year,
@@ -1804,17 +1817,180 @@ async function syncDeletedStudentToSheet(nis: string) {
     grade: grade?.grade ?? null,
     npsn: school?.npsn ?? "",
     school_name: school?.name ?? null,
-    rombel_name: rombel?.rombel_name ?? null,
+    rombel_name: firstRelation(student.t_rombel)?.rombel_name ?? null,
     parents_name: student.parents_name,
     parents_phone: student.parents_phone,
-    agent_name: agent?.agent_name ?? null,
-    payment_method: paymentMethod?.payment_method ?? null,
+    agent_name: firstRelation(student.t_agent)?.agent_name ?? null,
+    payment_method: firstRelation(student.t_payment_method)?.payment_method ?? null,
     status: student.status,
-    branch_name: branch?.branch_name ?? null,
+    branch_name: firstRelation(student.t_branch)?.branch_name ?? null,
     created_at: student.created_at,
     operator_email: student.operator,
     level: grade?.level ?? null,
+  };
+}
+
+const studentSheetPageSize = 1000;
+
+/** Reads sheet rows straight from t_students, so Deleted students are included too. */
+async function fetchStudentSheetRows(filters: {
+  nis?: string;
+  rombelId?: number;
+  branchId?: number;
+  academicYear?: string;
+}) {
+  const dataSupabase = createSupabaseServiceRoleClient();
+  const rows: StudentSheetRow[] = [];
+
+  for (let from = 0; ; from += studentSheetPageSize) {
+    let query = dataSupabase.from("t_students").select(studentSheetSelect);
+
+    if (filters.nis) {
+      query = query.eq("nis", filters.nis);
+    }
+    if (filters.rombelId) {
+      query = query.eq("rombel_id", filters.rombelId).neq("status", "Deleted");
+    }
+    if (filters.branchId) {
+      query = query.eq("branch_id", filters.branchId);
+    }
+    if (filters.academicYear) {
+      query = query.eq("academic_year", filters.academicYear);
+    }
+
+    const { data, error } = await query.order("nis").range(from, from + studentSheetPageSize - 1);
+
+    if (error) {
+      throw new Error(`Gagal membaca data siswa: ${error.message}`);
+    }
+
+    const page = (data ?? []) as unknown as StudentSheetSource[];
+    rows.push(...page.map(toStudentSheetRow));
+
+    if (page.length < studentSheetPageSize) {
+      return rows;
+    }
+  }
+}
+
+async function syncDeletedStudentToSheet(nis: string) {
+  const [row] = await fetchStudentSheetRows({ nis });
+
+  if (!row) {
+    return { skipped: true };
+  }
+
+  return upsertStudentToSheet(row);
+}
+
+async function recordSheetSyncBatch({
+  nisList,
+  action,
+  actorEmail,
+  status,
+  errorMessage,
+}: {
+  nisList: string[];
+  action: SheetSyncAction;
+  actorEmail: string | null;
+  status: "success" | "failed" | "skipped";
+  errorMessage?: string;
+}) {
+  const dataSupabase = createSupabaseServiceRoleClient();
+  const lastAttemptAt = jakartaNowIso();
+
+  for (let index = 0; index < nisList.length; index += 500) {
+    await dataSupabase.from("t_google_sheet_sync_log").insert(
+      nisList.slice(index, index + 500).map((nis) => ({
+        nis,
+        action,
+        status,
+        actor_email: actorEmail,
+        error_message: errorMessage ?? null,
+        last_attempt_at: lastAttemptAt,
+      })),
+    );
+  }
+}
+
+/** After a rombel is renamed, push the new name to every active student in it. */
+async function syncRombelStudentsToSheet(rombelId: number, actorEmail: string | null) {
+  let rows: StudentSheetRow[] = [];
+
+  try {
+    rows = await fetchStudentSheetRows({ rombelId });
+    const result = await upsertStudentsToSheet(rows);
+    await recordSheetSyncBatch({
+      nisList: rows.map((row) => row.nis),
+      action: "update",
+      actorEmail,
+      status: result.skipped ? "skipped" : "success",
+    });
+  } catch (sheetError) {
+    const message = sheetError instanceof Error ? sheetError.message : String(sheetError);
+    await recordSheetSyncBatch({
+      nisList: rows.map((row) => row.nis),
+      action: "update",
+      actorEmail,
+      status: "failed",
+      errorMessage: message,
+    });
+    console.error(sheetError);
+  }
+}
+
+export async function resyncStudentsToSheet(formData: FormData) {
+  const user = await requireCurrentUser();
+  const dataSupabase = createSupabaseServiceRoleClient();
+  const { data: profile } = await dataSupabase
+    .from("t_app_user")
+    .select("role_id")
+    .eq("id", user.id)
+    .maybeSingle();
+  const settingsUrl = "/administrator/settings";
+
+  if (!isFullAdminRole(profile?.role_id)) {
+    redirect(`${settingsUrl}?error=${encodeURIComponent("Akses admin penuh dibutuhkan.")}`);
+  }
+
+  const academicYear = formString(formData, "academic_year");
+  const branchId = optionalNumber(formData, "branch_id") ?? undefined;
+
+  if (!academicYear) {
+    redirect(`${settingsUrl}?error=${encodeURIComponent("Pilih tahun ajaran yang akan disinkron ulang.")}`);
+  }
+
+  let rows: StudentSheetRow[] = [];
+  let result: Awaited<ReturnType<typeof upsertStudentsToSheet>>;
+
+  try {
+    rows = await fetchStudentSheetRows({ academicYear, branchId });
+    result = await upsertStudentsToSheet(rows);
+  } catch (sheetError) {
+    const message = sheetError instanceof Error ? sheetError.message : String(sheetError);
+    // Log each student as failed so it can be retried one by one from the Logs page.
+    await recordSheetSyncBatch({
+      nisList: rows.map((row) => row.nis),
+      action: "retry",
+      actorEmail: user.email ?? null,
+      status: "failed",
+      errorMessage: message,
+    });
+    console.error(sheetError);
+    redirect(`${settingsUrl}?error=${encodeURIComponent(`Sinkron ulang gagal: ${message}`)}`);
+  }
+
+  if (result.skipped) {
+    redirect(`${settingsUrl}?error=${encodeURIComponent("Konfigurasi Google Sheet belum lengkap, sinkron dilewati.")}`);
+  }
+
+  const summary = new URLSearchParams({
+    success: "sheet-resync",
+    total: String(rows.length),
+    updated: String(result.updated),
+    appended: String(result.appended),
   });
+  redirect(`${settingsUrl}?${summary.toString()}`);
 }
 
 export async function createStudent(formData: FormData) {
